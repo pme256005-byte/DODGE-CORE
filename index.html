@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>⚡ DODGE CORE ⚡</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            min-height: 100vh;
+            background: linear-gradient(145deg, #0b0e1a 0%, #010101 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', 'Monaco', monospace;
+            touch-action: manipulation;
+        }
+
+        .game-frame {
+            position: relative;
+            border-radius: 40px;
+            background: rgba(0,0,0,0.4);
+            padding: 8px;
+            box-shadow: 0 25px 40px rgba(0,0,0,0.6), inset 0 1px 1px rgba(255,255,255,0.1);
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 32px;
+            cursor: none;
+            box-shadow: 0 0 0 2px #2e3a5e, 0 0 0 5px #0a0e18;
+            transition: filter 0.1s;
+        }
+
+        .score-panel {
+            position: fixed;
+            top: 18px;
+            right: 22px;
+            background: #03050be0;
+            backdrop-filter: blur(12px);
+            padding: 8px 20px;
+            border-radius: 60px;
+            font-weight: bold;
+            font-size: 1.6rem;
+            letter-spacing: 2px;
+            color: #f0f3ff;
+            font-family: monospace;
+            border: 1px solid #3c4a72;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+            z-index: 99;
+            pointer-events: none;
+        }
+        
+        .restart-tip {
+            position: fixed;
+            bottom: 18px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 12px;
+            font-weight: 600;
+            background: #0b0f1ccc;
+            backdrop-filter: blur(8px);
+            width: fit-content;
+            margin: 0 auto;
+            padding: 5px 18px;
+            border-radius: 40px;
+            color: #9aa9cc;
+            font-family: monospace;
+            letter-spacing: 1px;
+            pointer-events: none;
+            border: 0.5px solid #2f3b60;
+        }
+        
+        @keyframes pulse {
+            0% { opacity: 0.6; text-shadow: 0 0 0px cyan; }
+            100% { opacity: 1; text-shadow: 0 0 6px #00ffff; }
+        }
+        
+        .game-over-effect {
+            animation: pulse 0.5s ease-out;
+        }
+    </style>
+</head>
+<body>
+<div class="game-frame">
+    <canvas id="gameCanvas" width="500" height="700"></canvas>
+</div>
+<div class="score-panel" id="scoreDisplay">000</div>
+<div class="restart-tip">🔄 CLICK / TAP → RESTART AFTER GAME OVER</div>
+
+<script>
+    (function(){
+        // ---------- MINIMAL ARCADE: DODGE THE BLOCKS ----------
+        // fast, addictive, neon style, small code but fully playable game.
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreSpan = document.getElementById('scoreDisplay');
+        
+        // dimensions
+        const W = 500, H = 700;
+        canvas.width = W;
+        canvas.height = H;
+        
+        // ---------- GAME STATE ----------
+        let gameRunning = true;
+        let score = 0;
+        let frame = 0;
+        let spawnCounter = 0;
+        let invincibleFlash = 0;   // brief invincible frames after hit (for better UX)
+        
+        // Player (circle)
+        const PLAYER_RADIUS = 14;
+        let player = { x: W/2, y: H - 70, radius: PLAYER_RADIUS };
+        
+        // Obstacles array
+        let obstacles = [];
+        
+        // mouse/touch position tracking
+        let pointerX = player.x;
+        let pointerActive = true;
+        
+        // ---------- GAME PARAMS ----------
+        const BASE_SPAWN_DELAY = 28;    // frames between spawns
+        let currentSpawnDelay = BASE_SPAWN_DELAY;
+        let obstacleSpeed = 4.2;
+        const MAX_OBSTACLES = 38;
+        
+        // colors (neon dynamic)
+        const COLORS = [
+            "#ff3366", "#33ff66", "#33ccff", "#ffaa33", "#dd33ff", "#ff6633"
+        ];
+        
+        // helper random
+        function rand(min, max) {
+            return min + Math.random() * (max - min);
+        }
+        
+        // spawn a new enemy (square or diamond style)
+        function spawnObstacle() {
+            if(!gameRunning) return;
+            if(obstacles.length > MAX_OBSTACLES+5) return;
+            const size = rand(18, 32);
+            const xPos = rand(size, W - size);
+            const colorPick = COLORS[Math.floor(Math.random() * COLORS.length)];
+            // shape type: 0 = square, 1 = diamond
+            const shapeType = Math.floor(Math.random() * 2);
+            obstacles.push({
+                x: xPos,
+                y: -size,
+                width: size,
+                height: size,
+                color: colorPick,
+                shape: shapeType,   // 0 rect, 1 diamond
+                speedY: obstacleSpeed + rand(-0.6, 1.2)
+            });
+        }
+        
+        // update obstacles: move, collision, remove offscreen
+        function updateObstacles() {
+            for(let i=0; i<obstacles.length; i++) {
+                const obs = obstacles[i];
+                obs.y += obs.speedY;
+                // collision detection (only if game is running and not invincible flash)
+                if(gameRunning && invincibleFlash <= 0) {
+                    let collision = false;
+                    if(obs.shape === 0) {
+                        // rectangle collision (square)
+                        const left = obs.x;
+                        const right = obs.x + obs.width;
+                        const top = obs.y;
+                        const bottom = obs.y + obs.height;
+                        const closestX = Math.max(left, Math.min(player.x, right));
+                        const closestY = Math.max(top, Math.min(player.y, bottom));
+                        const dx = closestX - player.x;
+                        const dy = closestY - player.y;
+                        const dist = Math.sqrt(dx*dx + dy*dy);
+                        if(dist < player.radius) collision = true;
+                    } else {
+                        // diamond collision (rotated square) -> approximate with circle from center
+                        const centerX = obs.x + obs.width/2;
+                        const centerY = obs.y + obs.height/2;
+                        const radiusApprox = obs.width * 0.65;
+                        const dx = centerX - player.x;
+                        const dy = centerY - player.y;
+                        const dist = Math.sqrt(dx*dx + dy*dy);
+                        if(dist < player.radius + radiusApprox) collision = true;
+                    }
+                    
+                    if(collision) {
+                        gameRunning = false;
+                        invincibleFlash = 0;   // game over no invincible
+                        // add visual feedback (class for score blink)
+                        document.querySelector('.score-panel').classList.add('game-over-effect');
+                        setTimeout(() => {
+                            document.querySelector('.score-panel')?.classList.remove('game-over-effect');
+                        }, 400);
+                        break;  // stop game updates
+                    }
+                }
+                // remove if offscreen
+                if(obs.y > H + 100 || obs.y + obs.height < -100) {
+                    obstacles.splice(i,1);
+                    i--;
+                }
+            }
+        }
+        
+        // update score & difficulty curve
+        function updateScoreAndDifficulty() {
+            if(!gameRunning) return;
+            // increase score each frame? no, score based on survived obstacles
+            // better: increment per frame but smooth, also spawn faster
+            score += 0.18;
+            let intScore = Math.floor(score);
+            let displayScore = Math.min(999, intScore);
+            let strScore = String(displayScore).padStart(3, '0');
+            scoreSpan.innerText = strScore;
+            
+            // difficulty ramps: speed and spawn delay
+            let newSpeed = 4.2 + Math.floor(score / 310) * 0.75;
+            if(newSpeed > 8.2) newSpeed = 8.2;
+            obstacleSpeed = newSpeed;
+            // adjust spawn delay
+            let delayVal = BASE_SPAWN_DELAY - Math.floor(score / 280);
+            if(delayVal < 14) delayVal = 14;
+            currentSpawnDelay = delayVal;
+        }
+        
+        // update player position based on pointer (smooth follow)
+        function updatePlayer() {
+            if(!gameRunning) return;
+            // smoothing factor for buttery movement
+            let targetX = pointerX;
+            targetX = Math.min(W - PLAYER_RADIUS - 2, Math.max(PLAYER_RADIUS + 2, targetX));
+            player.x += (targetX - player.x) * 0.28;
+            // small boundary clamp
+            player.x = Math.min(W - PLAYER_RADIUS - 1, Math.max(PLAYER_RADIUS + 1, player.x));
+            // invincible flash timer
+            if(invincibleFlash > 0) {
+                invincibleFlash--;
+            }
+        }
+        
+        // spawn logic based on delay
+        function handleSpawning() {
+            if(!gameRunning) return;
+            if(spawnCounter <= 0) {
+                spawnObstacle();
+                // sometimes double spawn for intensity
+                if(Math.random() < 0.28 && obstacles.length < MAX_OBSTACLES-2) {
+                    spawnObstacle();
+                }
+                spawnCounter = currentSpawnDelay;
+            } else {
+                spawnCounter--;
+            }
+        }
+        
+        // --- DRAW EVERYTHING (retro futuristic) ---
+        function draw() {
+            if(!ctx) return;
+            // dark gradient background with grid
+            const grad = ctx.createLinearGradient(0, 0, 0, H);
+            grad.addColorStop(0, "#070b17");
+            grad.addColorStop(1, "#010004");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, W, H);
+            
+            // draw dynamic scanline / grid
+            ctx.strokeStyle = "#1e2a3e";
+            ctx.lineWidth = 0.6;
+            for(let i=0; i<W; i+=40){
+                ctx.beginPath();
+                ctx.moveTo(i, 0);
+                ctx.lineTo(i, H);
+                ctx.stroke();
+            }
+            for(let i=0; i<H; i+=40){
+                ctx.beginPath();
+                ctx.moveTo(0, i);
+                ctx.lineTo(W, i);
+                ctx.stroke();
+            }
+            
+            // --- draw obstacles (neon shapes) ---
+            for(let obs of obstacles) {
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = obs.color + "cc";
+                if(obs.shape === 0) {
+                    // square with glow
+                    ctx.fillStyle = obs.color;
+                    ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+                    // inner neon outline
+                    ctx.strokeStyle = "#ffffffcc";
+                    ctx.lineWidth = 1.2;
+                    ctx.strokeRect(obs.x+1, obs.y+1, obs.width-2, obs.height-2);
+                } else {
+                    // diamond (rotated square)
+                    ctx.save();
+                    ctx.translate(obs.x + obs.width/2, obs.y + obs.height/2);
+                    ctx.rotate(Math.PI/4);
+                    ctx.fillStyle = obs.color;
+                    ctx.fillRect(-obs.width/2, -obs.height/2, obs.width, obs.height);
+                    ctx.strokeStyle = "#fff9c0";
+                    ctx.lineWidth = 1.2;
+                    ctx.strokeRect(-obs.width/2+1, -obs.height/2+1, obs.width-2, obs.height-2);
+                    ctx.restore();
+                }
+            }
+            ctx.shadowBlur = 0;
+            
+            // --- draw player (shield core) ---
+            let playerGlow = "#3eff9e";
+            if(!gameRunning) {
+                playerGlow = "#ff4d4d";
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = "#ff0000aa";
+            } else if(invincibleFlash > 0 && (Math.floor(Date.now()/50)%3 < 1)) {
+                // flashing invincible (white blink)
+                playerGlow = "#ffffff";
+                ctx.shadowBlur = 12;
+                ctx.shadowColor = "#ffffff";
+            } else {
+                ctx.shadowBlur = 12;
+                ctx.shadowColor = "#2effae";
+            }
+            
+            // outer glow circle
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius+2, 0, Math.PI*2);
+            ctx.fillStyle = gameRunning ? "#40ffb050" : "#ff555550";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius-1, 0, Math.PI*2);
+            ctx.fillStyle = gameRunning ? "#b0ffea" : "#ffbaba";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius-3, 0, Math.PI*2);
+            ctx.fillStyle = gameRunning ? "#ffffff" : "#ff8888";
+            ctx.fill();
+            
+            // core eye
+            ctx.beginPath();
+            ctx.arc(player.x-2, player.y-2, 3, 0, Math.PI*2);
+            ctx.fillStyle = "#010101";
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x+2, player.y-2, 2.2, 0, Math.PI*2);
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+            
+            ctx.shadowBlur = 0;
+            
+            // ---- extra particles effect (dust trail) ----
+            if(gameRunning && frame % 2 === 0){
+                for(let i=0;i<2;i++){
+                    ctx.beginPath();
+                    ctx.arc(player.x + (Math.random()-0.5)*10, player.y+6, Math.random()*2+1, 0, Math.PI*2);
+                    ctx.fillStyle = `rgba(80, 255, 180, 0.5)`;
+                    ctx.fill();
+                }
+            }
+            
+            // --- GAME OVER MESSAGE (stylish)---
+            if(!gameRunning) {
+                ctx.font = "bold 32px 'Courier New', monospace";
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = "#ffccee";
+                ctx.shadowColor = "#ff0099";
+                ctx.shadowBlur = 8;
+                ctx.textAlign = "center";
+                ctx.fillText("GAME OVER", W/2, H/2 - 40);
+                ctx.font = "18px monospace";
+                ctx.fillStyle = "#ffcc88";
+                ctx.fillText("click / tap anywhere", W/2, H/2 + 35);
+                ctx.font = "14px monospace";
+                ctx.fillStyle = "#99aaff";
+                ctx.fillText("⏎ restart", W/2, H/2 + 80);
+                ctx.textAlign = "left";
+                ctx.shadowBlur = 0;
+            }
+            
+            // Show current difficulty small indicator
+            if(gameRunning){
+                ctx.font = "10px monospace";
+                ctx.fillStyle = "#6b7c9e";
+                ctx.shadowBlur = 0;
+                ctx.fillText("⚡ speed: "+obstacleSpeed.toFixed(1), 12, 30);
+            }
+        }
+        
+        // ---------- RESET GAME ----------
+        function resetGame() {
+            gameRunning = true;
+            score = 0;
+            obstacles = [];
+            spawnCounter = 6;
+            invincibleFlash = 12;   // brief invincibility after respawn
+            player.x = W/2;
+            player.y = H - 70;
+            pointerX = player.x;
+            obstacleSpeed = 4.2;
+            currentSpawnDelay = BASE_SPAWN_DELAY;
+            scoreSpan.innerText = "000";
+            // spawn few initial obstacles for challenge
+            for(let i=0;i<3;i++){
+                setTimeout(()=>{ if(gameRunning) spawnObstacle(); }, i*80);
+            }
+            document.querySelector('.score-panel')?.classList.remove('game-over-effect');
+        }
+        
+        // ---------- HANDLE POINTER (mouse + touch) ----------
+        function handlePointerMove(clientX, clientY) {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            let canvasX = (clientX - rect.left) * scaleX;
+            let canvasY = (clientY - rect.top) * scaleY;
+            canvasX = Math.min(W - 5, Math.max(5, canvasX));
+            pointerX = canvasX;
+            pointerActive = true;
+            // if game over, reset on any click/move?
+        }
+        
+        function handleRestartTap(e) {
+            if(!gameRunning) {
+                e.preventDefault();
+                resetGame();
+                return true;
+            }
+            return false;
+        }
+        
+        // Event listeners (mouse + touch)
+        function onGlobalPointerDown(e) {
+            e.preventDefault();
+            if(!gameRunning) {
+                resetGame();
+                return;
+            }
+            // optional: on click while game running, small visual "boost" no advantage but fun
+            const rect = canvas.getBoundingClientRect();
+            let clientX, clientY;
+            if(e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            // check if inside canvas for movement
+            if(clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+                handlePointerMove(clientX, clientY);
+            }
+        }
+        
+        function onPointerMoveEvent(e) {
+            e.preventDefault();
+            let clientX, clientY;
+            if(e.touches) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                if(e.buttons !== 1) return;
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            const rect = canvas.getBoundingClientRect();
+            if(clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+                handlePointerMove(clientX, clientY);
+            }
+        }
+        
+        // attach events
+        canvas.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            if(!gameRunning) resetGame();
+            else {
+                const rect = canvas.getBoundingClientRect();
+                let canvasX = (e.clientX - rect.left) * (W/rect.width);
+                canvasX = Math.min(W-5, Math.max(5, canvasX));
+                pointerX = canvasX;
+                player.x = pointerX;
+            }
+        });
+        window.addEventListener('mousemove', (e) => {
+            if(e.buttons === 1 && gameRunning) {
+                const rect = canvas.getBoundingClientRect();
+                let canvasX = (e.clientX - rect.left) * (W/rect.width);
+                if(canvasX >= 0 && canvasX <= W) {
+                    pointerX = Math.min(W-PLAYER_RADIUS-2, Math.max(PLAYER_RADIUS+2, canvasX));
+                }
+            }
+        });
+        
+        // touch events
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if(!gameRunning) {
+                resetGame();
+                return;
+            }
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches[0];
+            let canvasX = (touch.clientX - rect.left) * (W/rect.width);
+            canvasX = Math.min(W-5, Math.max(5, canvasX));
+            pointerX = canvasX;
+            player.x = pointerX;
+        });
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches[0];
+            let canvasX = (touch.clientX - rect.left) * (W/rect.width);
+            if(canvasX >= 0 && canvasX <= W) {
+                pointerX = Math.min(W-PLAYER_RADIUS-2, Math.max(PLAYER_RADIUS+2, canvasX));
+            }
+        });
+        canvas.addEventListener('touchend', (e) => { e.preventDefault(); });
+        
+        // restart also with click on canvas when game over
+        canvas.addEventListener('click', (e) => {
+            if(!gameRunning) {
+                e.preventDefault();
+                resetGame();
+            }
+        });
+        
+        // main update loop
+        function gameUpdate() {
+            if(gameRunning) {
+                updatePlayer();
+                updateObstacles();
+                handleSpawning();
+                updateScoreAndDifficulty();
+            } else {
+                // if game over, still update player for ghost effect? no needed but obstacles don't move
+                // but we stop obstacles moving
+                // but we still draw game over screen; no movement needed
+                // slight animation for reset: nothing else.
+            }
+            frame++;
+        }
+        
+        // Animation render & update
+        function animate() {
+            gameUpdate();
+            draw();
+            requestAnimationFrame(animate);
+        }
+        
+        // initialization
+        function init() {
+            resetGame();
+            animate();
+        }
+        
+        init();
+        
+        // bonus: keep pointer within bounds
+        setInterval(() => {
+            if(gameRunning && pointerActive) {
+                // just in case boundary
+                player.x = Math.min(W-PLAYER_RADIUS-2, Math.max(PLAYER_RADIUS+2, player.x));
+            }
+        }, 30);
+    })();
+</script>
+</body>
+</html>
